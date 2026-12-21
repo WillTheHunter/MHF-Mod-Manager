@@ -24,8 +24,8 @@ code is restored: no restart, and nothing is ever written to your save or sent t
 | Mod | Page |
 |---|---|
 | True Raw Display (Forward.5 and G5.2) | https://github.com/WillTheHunter/MHF-True-Raw |
-| Fosta Party Manager (Forward.5) | https://github.com/WillTheHunter/Fosta-Party-Manager |
-| Rasta Party Manager (Forward.5, legendary rastas) | https://github.com/WillTheHunter/Rasta-Party-Manager |
+| Fosta Party Manager (Forward.5) | https://github.com/WillTheHunter/MHF-Fosta-Party-Manager |
+| Rasta Party Manager (Forward.5, legendary rastas) | https://github.com/WillTheHunter/MHF-Rasta-Party-Manager |
 
 The only package bundled here is **Game Memory Dump (debug)**, a read-only diagnostic used to find game addresses. Everything else is installed from its own page with **Add Mod** (or drag and drop the `.zip` into the window).
 
