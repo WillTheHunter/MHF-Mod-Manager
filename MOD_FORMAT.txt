@@ -1,0 +1,26 @@
+MOD PACKAGE FORMAT
+==================
+An archive (zip/7z/rar/tar) with mod.json at its root (or inside one single top folder):
+
+{
+ "id": "true_raw",                       letters/digits/_/-  (also the folder name under mods\)
+ "name": "True Raw Display", "version": "2.0.0", "author": "you", "description": "one line",
+ "targets": { "F5": {"dll": "true_raw_f5.dll"} },   game versions this build supports: F5, G5, ZZ, Z - one dll each (addresses differ per game)
+ "config": [                              optional: the manager builds the CONFIG window and writes config.txt ([mod] section)
+    {"key":"raw", "type":"bool",   "label":"...", "default":1},
+    {"key":"n",   "type":"int",    "label":"...", "default":5, "min":0, "max":10},
+    {"key":"s",   "type":"text",   "label":"...", "default":""},
+    {"key":"c",   "type":"choice", "label":"...", "default":"a", "options":["a","b"]}
+ ],
+ "ui": "ui.py"                            optional: custom CONFIG page: ui.py must define create_widget(mod_dir, game_version, parent) -> QWidget (PySide6, may import mm.theme)
+}
+
+The DLL exports   int __cdecl ModInit(const MHFCore*)  and  void __cdecl ModShutdown(void)   (see sdk\mhf_core.h).
+Read options with MHF_CFG_INT(core,"raw",1).  Saving a mod's config in the manager reloads it in the running game.
+
+
+v1.1: config.txt / categories
+ "categories": ["Party"]   optional default categories (the user can change them in config.txt or with Edit)
+ config.txt is created on install:  [manager] name/author/description/visible/categories   [mod] <your options>
+ The mod DLL reads options with cfg_int/cfg_str from [mod]; a mod ui.py should read/write the [mod] section only (configparser) and leave [manager] alone.
+ Target keys in "targets" may be any version key the user typed in Settings (F5, G5, ZZ, Z, ...).
