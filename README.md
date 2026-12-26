@@ -75,6 +75,8 @@ Tested by the author on Linux Mint (Debian Edition) with Steam and Proton; the p
 - the game has to run **windowed or borderless**: a game in exclusive fullscreen is drawn over every other window. The manager has to stay open. Under Wine/Proton run the manager in the same prefix as the game.
 Status: layout and behaviour were tested headless; use in the real game is not yet confirmed.
 
+The overlay keeps its open mod panels, tabs and selections while it is closed; the open panels and scroll position are also restored the next time the manager runs. Mods hidden in the main window (per mod or by category) are not listed, unless **Show hidden** is ticked; hiding does not switch a mod off.
+
 ## Permanent patch (optional, per mod)
 Mods that support it show a **Permanent patch** box on their settings page. **Apply permanent patch** writes the mod's current options into the game's `mhfo.dll` and saves the original next to it as `mhfo.dll.mhfmm.bak`; **Restore original** puts it back. Close the game first. The manager does this on your PC only (never on the server). If you update the game files, restore first or just let the game's updater replace the DLL. Mods can also offer a *standalone* variant (True Raw on G5.2) that puts a tiny `dinput8.dll` in the game folder instead of patching any file.
 

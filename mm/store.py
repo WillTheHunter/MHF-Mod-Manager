@@ -8,7 +8,7 @@ from . import res
 ROOT = res.app_dir()
 MODS_DIR = os.path.join(ROOT, "mods"); RUN_DIR = os.path.join(ROOT, "runtime"); CORE_DLL = os.path.join(ROOT, "core", "mhf_core.dll")
 SETTINGS = os.path.join(ROOT, "settings.json")
-LOADER_VERSION = "v1.0.0"
+LOADER_VERSION = "v1.1.0"
 OVERLAY_DEFAULTS = {"enabled": False, "vk": 0x24, "x": 40, "y": 40, "w": 520, "h": 480, "opacity": 92, "scale": 100}
 
 def safe_folder(name):

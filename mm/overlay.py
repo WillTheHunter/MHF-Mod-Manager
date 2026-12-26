@@ -98,7 +98,7 @@ class ModRow(QFrame):
         if self.opened and self.mod.ui and not getattr(self, "page", None): self.build_page()
         elif self.opened and not self.mod.ui and not self.getters: self.build()
         if self.opened: self.ov.mod = self.mod
-        self.box.setVisible(self.opened); self.more.setText("Hide" if self.opened else "Options")
+        self.box.setVisible(self.opened); self.more.setText("Hide" if self.opened else "Options"); self.ov.remember_open(self)
     def build_page(self):
         """the mod's own config page (the same one the manager shows), embedded in the overlay: nothing opens, nothing blocks, the game stays clickable"""
         import importlib.util, traceback
@@ -141,7 +141,7 @@ class OverlayWindow(QWidget):
     def __init__(self, app):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.app = app; self.setObjectName("ovroot"); self.setAttribute(Qt.WA_ShowWithoutActivating, False); self.setMouseTracking(True); self.setMinimumSize(300, 180)
-        self.setWindowTitle("MHF Mod Manager overlay"); self._origin = QPoint(0, 0); self._prev_down = False; self._hidden_by_focus = False; self._game_hwnd = 0; self._rows = {}; self._sig = None
+        self.setWindowTitle("MHF Mod Manager overlay"); self._origin = QPoint(0, 0); self._prev_down = False; self._hidden_by_focus = False; self._game_hwnd = 0; self._rows = {}; self._sig = None; self._stamps = {}; self._scroll_at = None
         root = QVBoxLayout(self); root.setContentsMargins(self.M, self.M, self.M, self.M); root.setSpacing(0)
         inner = QFrame(); inner.setObjectName("ovinner"); inner.setMouseTracking(True); root.addWidget(inner); il = QVBoxLayout(inner); il.setContentsMargins(0, 0, 0, 0); il.setSpacing(0)
         self.bar = QFrame(); self.bar.setObjectName("ovbar"); self.bar.setFixedHeight(32); bl = QHBoxLayout(self.bar); bl.setContentsMargins(10, 0, 4, 0)
@@ -171,8 +171,10 @@ class OverlayWindow(QWidget):
         scr = QGuiApplication.screenAt(r.center()) or QGuiApplication.primaryScreen(); a = scr.availableGeometry()
         w = min(r.width(), a.width()); h = min(r.height(), a.height()); x = max(a.left(), min(r.x(), a.right() - w + 1)); y = max(a.top(), min(r.y(), a.bottom() - h + 1)); return QRect(x, y, w, h)
     def open_overlay(self):
-        self.refresh_rows(force=True); gr = self.find_game(); self._origin = gr.topLeft() if gr else QPoint(0, 0)
+        first = not self._rows; self.drop_stale(); self.refresh_rows(); gr = self.find_game(); self._origin = gr.topLeft() if gr else QPoint(0, 0)
         self.setGeometry(self.clamp_to_screen(self.rect_from_cfg(self._origin))); self.show(); self.raise_(); self.activateWindow(); self._hidden_by_focus = False
+        at = int(self.cfg().get("scroll", 0)) if first else self._scroll_at
+        if at is not None: QTimer.singleShot(50, lambda: self.scroll.verticalScrollBar().setValue(at))     # after the panels got their size
     def open_page(self, mod):
         """a mod's own config page: a separate, non-modal window floating above the game. The manager window is neither shown nor raised and nothing is blocked,
         so the game and the overlay stay clickable."""
@@ -186,7 +188,23 @@ class OverlayWindow(QWidget):
         def back(*_):
             if self._game_hwnd and IS_WIN and self.isVisible() is not None: u32.SetForegroundWindow(self._game_hwnd)
         d.finished.connect(back); d.show(); d.raise_(); d.activateWindow()
+    # ---- what was open: the panels stay alive while the overlay is closed; which mods were unfolded and the scroll position are also saved for the next start
+    def remember_open(self, row):
+        o = self.cfg(); opened = [i for i in o.get("open", []) if i != row.mod.id]
+        if row.opened: opened.append(row.mod.id)
+        if opened != o.get("open", []): o["open"] = opened; store.save_settings(self.app.settings)
+    def remember_view(self):
+        self._scroll_at = self.scroll.verticalScrollBar().value(); self.cfg()["scroll"] = self._scroll_at
+        self._stamps = {i: data_stamp(r.mod) for i, r in self._rows.items()}
+    def drop_stale(self):
+        """mods whose saved files were changed elsewhere (the manager's own config window) get a fresh panel; all others are kept as they were"""
+        for i, r in list(self._rows.items()):
+            if i in self._stamps and self._stamps[i] != data_stamp(r.mod): self.drop_row(i); self._sig = None
+        self._stamps = {}
+    def drop_row(self, mod_id):
+        r = self._rows.pop(mod_id); self.hl.removeWidget(r); r.hide(); r.setParent(None); r.deleteLater()
     def close_overlay(self):
+        if self.isVisible(): self.remember_view()
         was = self.isVisible(); self.hide()
         if was and self._game_hwnd and IS_WIN: u32.SetForegroundWindow(self._game_hwnd)      # give the keyboard back to the game
     def toggle(self):
@@ -220,21 +238,27 @@ class OverlayWindow(QWidget):
     def _capturing(self):
         w = QGuiApplication.focusWindow(); return False if w is None else bool(getattr(self.app, "_capturing_key", False))
     # ---- mod rows
-    def refresh_rows(self, force=False):
-        g = self.app.g; ver = g["version"]; en = self.app.settings["enabled"].get(g["id"], []); mods = [m for m in self.app.good_mods() if m.supports(ver)]
-        sig = (g["id"], tuple(m.id for m in mods))
-        if sig != self._sig or force:
-            self._sig = sig
-            for r in self._rows.values(): r.setParent(None); r.deleteLater()
-            self._rows = {}
-            for m in mods:
-                r = ModRow(self, m, m.id in en); self._rows[m.id] = r; self.hl.insertWidget(self.hl.count() - 1, r)
+    def refresh_rows(self):
+        g = self.app.g; ver = g["version"]; en = self.app.settings["enabled"].get(g["id"], []); every = [m for m in self.app.good_mods() if m.supports(ver)]
+        show_hidden = self.app.settings.get("show_hidden", False); mods = [m for m in every if show_hidden or not self.app.is_hidden(m)]      # as in the main window
+        sig = (g["id"], ver, bool(every), tuple((m.id, mod_key(m)) for m in mods))
+        if sig != self._sig:
+            self._sig = sig; want = {m.id: (g["id"], ver, mod_key(m)) for m in mods}
+            for i in [i for i, r in self._rows.items() if want.get(i) != r.key]: self.drop_row(i)     # removed, updated, or another game
+            while self.hl.count() > 1:                                                                  # take everything out of the layout (not the stretch)
+                w = self.hl.takeAt(0).widget()
+                if w is not None and not isinstance(w, ModRow): w.hide(); w.deleteLater()
+            opened = list(self.cfg().get("open", []))
+            for n, m in enumerate(mods):
+                r = self._rows.get(m.id); new = r is None
+                if new: r = ModRow(self, m, m.id in en); r.key = want[m.id]; self._rows[m.id] = r
+                r.mod = m; self.hl.insertWidget(n, r)
+                if new and m.id in opened and r.more.isVisibleTo(r): r.toggle()
             self.title.setText("Mods - " + g["name"])
-            if not mods: self.hl.insertWidget(0, QLabel("No mods for this game version."))
-        else:
-            for m in mods:
-                r = self._rows.get(m.id)
-                if r is not None and r.chk.isChecked() != (m.id in en) and not r.chk.hasFocus(): r.chk.blockSignals(True); r.chk.setChecked(m.id in en); r.chk.blockSignals(False)
+            if not mods: self.hl.insertWidget(0, QLabel("All mods are hidden." if every else "No mods for this game version."))
+        for m in mods:
+            r = self._rows.get(m.id)
+            if r is not None and r.chk.isChecked() != (m.id in en) and not r.chk.hasFocus(): r.chk.blockSignals(True); r.chk.setChecked(m.id in en); r.chk.blockSignals(False)
         st = "attached" if self.app.state.get("attached") else "not attached"; self.sub.setText(st)
     # ---- moving / resizing with the mouse
     def edges(self, pos):
@@ -268,8 +292,20 @@ class OverlayWindow(QWidget):
                 p = p.parentWidget()
         return False
     def hideEvent(self, e):
-        if not self._hidden_by_focus: self.save_geometry()
+        if not self._hidden_by_focus: self.save_geometry()      # (also saves the scroll position noted above)
         super().hideEvent(e)
+
+def mtime(path):
+    try: return os.stat(path).st_mtime_ns
+    except OSError: return 0
+
+def mod_key(mod):
+    """changes when the mod itself was updated or reinstalled: its panel has to be built again"""
+    return (mod.dir, mtime(os.path.join(mod.dir, "mod.json")), mtime(os.path.join(mod.dir, mod.ui)) if mod.ui else 0)
+
+def data_stamp(mod):
+    """the files a config page saves; if they change while the overlay is closed, the page is out of date"""
+    return (mtime(mod.cfg_path), mtime(os.path.join(mod.dir, "edits.txt")))
 
 def install_drag(widget, win):
     """dragging a header widget moves the whole overlay window"""
