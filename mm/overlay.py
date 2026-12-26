@@ -49,21 +49,13 @@ def foreground_owned_by(hwnd, but=()):
     h = u32.GetForegroundWindow()
     return bool(h) and int(h) not in but and int(u32.GetAncestor(h, 3) or 0) == hwnd       # 3 = GA_ROOTOWNER
 
-SHELL_CLASSES = {"shell_traywnd", "shell_secondarytraywnd", "tasklistthumbnailwnd", "tasklistoverlaywnd", "notifyiconoverflowwindow", "trayshowdesktopbutton", "progman", "workerw",
-                 "xamlexplorerhostislandwindow", "windows.ui.core.corewindow", "msctfime ui", "tooltips_class32", "#32768", "screenclippinghost", "applicationframewindow"}
-SHELL_EXES = {"explorer.exe", "snippingtool.exe", "screenclippinghost.exe", "shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "gamebar.exe", "gamebarftserver.exe", "xboxgamebarwidgets.exe", "sharex.exe", "lightshot.exe", "greenshot.exe"}
-def foreground_is_shell():
-    """the taskbar, Start menu, Snipping Tool, Game Bar ... in front: the overlay should stay (so it can be screenshotted)"""
+# the taskbar with its thumbnails and tray pop-ups. Nothing else of Windows counts: Explorer folders, the desktop, Settings and other apps must not be covered
+TASKBAR_CLASSES = {"shell_traywnd", "shell_secondarytraywnd", "tasklistthumbnailwnd", "tasklistoverlaywnd", "notifyiconoverflowwindow", "trayshowdesktopbutton",
+                   "xamlexplorerhostislandwindow", "toplevelwindowforoverflowxamlisland"}
+def foreground_is_taskbar():
     if not IS_WIN: return False
-    try:
-        h = u32.GetForegroundWindow(); buf = ctypes.create_unicode_buffer(256); u32.GetClassNameW(h, buf, 256)
-        if buf.value.lower() in SHELL_CLASSES: return True
-        pid = wt.DWORD(0); u32.GetWindowThreadProcessId(h, ctypes.byref(pid)); k = ctypes.WinDLL("kernel32", use_last_error=True); k.OpenProcess.restype = wt.HANDLE
-        ph = k.OpenProcess(0x1000, False, pid.value)
-        if not ph: return False
-        n = wt.DWORD(512); b2 = ctypes.create_unicode_buffer(512); ok = k.QueryFullProcessImageNameW(ph, 0, b2, ctypes.byref(n)); k.CloseHandle(ph)
-        return bool(ok) and os.path.basename(b2.value).lower() in SHELL_EXES
-    except Exception: return False
+    buf = ctypes.create_unicode_buffer(256); u32.GetClassNameW(u32.GetForegroundWindow(), buf, 256)
+    return buf.value.lower() in TASKBAR_CLASSES
 
 def key_down(vk):
     return bool(IS_WIN and (u32.GetAsyncKeyState(int(vk)) & 0x8000))
@@ -244,21 +236,22 @@ class OverlayWindow(QWidget):
             if self.isVisible(): self.hide()
             return
         fg = foreground_pid(); mine = os.getpid()
+        if not fg: return                                            # no window in front for a moment (switching): leave things as they are
         on_manager = foreground_owned_by(int(self.app.winId()), self.own_windows())    # the Mod Manager's window is in front: do not cover it
-        inside = not on_manager and (fg == mine or fg in getattr(self, "_pids", ()) or foreground_is_shell())
+        inside = not on_manager and (fg == mine or fg in getattr(self, "_pids", ()) or foreground_is_taskbar())
         vk = int(o["vk"]); down = key_down(vk) if vk else False
         if down and not self._prev_down and inside and not self._capturing(): self.toggle()
         self._prev_down = down
         self._slow += 1
         if self._slow % 4: return
-        if on_manager: self.hide_pages()
-        elif inside: self.show_pages()
+        if inside: self.show_pages()
+        else: self.hide_pages()
         if not self.isVisible() and not self._hidden_by_focus:
             if self._slow % 20 == 0: self.find_game()                                                # keep the pid set fresh for the hotkey check
             return
         gr = self.find_game()
         if self.isVisible():
-            if on_manager or (self._game_hwnd and not inside):      # alt-tabbed away or to the manager: do not cover it
+            if not inside:      # any window other than the game, the taskbar or the overlay's own: do not cover it
                 self._hidden_by_focus = True; self.hide(); self.hide_pages(); return
             if gr is not None and gr.topLeft() != self._origin:
                 d = gr.topLeft() - self._origin; self._origin = gr.topLeft(); self.move(self.pos() + d)    # the game window moved: move along
