@@ -18,6 +18,7 @@ if IS_WIN:
     u32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
     u32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
     u32.SetForegroundWindow.argtypes = [wt.HWND]
+    u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]; u32.GetAncestor.restype = wt.HWND
     u32.GetAsyncKeyState.argtypes = [ctypes.c_int]; u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
     WNDENUM = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     u32.EnumWindows.argtypes = [WNDENUM, wt.LPARAM]
@@ -41,6 +42,12 @@ def game_windows(pids):
 def foreground_pid():
     if not IS_WIN: return 0
     pid = wt.DWORD(0); u32.GetWindowThreadProcessId(u32.GetForegroundWindow(), ctypes.byref(pid)); return pid.value
+
+def foreground_owned_by(hwnd, but=()):
+    """is the window in front `hwnd` itself or something that belongs to it (its dialogs, file pickers, drop-down lists)?"""
+    if not IS_WIN or not hwnd: return False
+    h = u32.GetForegroundWindow()
+    return bool(h) and int(h) not in but and int(u32.GetAncestor(h, 3) or 0) == hwnd       # 3 = GA_ROOTOWNER
 
 SHELL_CLASSES = {"shell_traywnd", "shell_secondarytraywnd", "tasklistthumbnailwnd", "tasklistoverlaywnd", "notifyiconoverflowwindow", "trayshowdesktopbutton", "progman", "workerw",
                  "xamlexplorerhostislandwindow", "windows.ui.core.corewindow", "msctfime ui", "tooltips_class32", "#32768", "screenclippinghost", "applicationframewindow"}
@@ -203,6 +210,24 @@ class OverlayWindow(QWidget):
         self._stamps = {}
     def drop_row(self, mod_id):
         r = self._rows.pop(mod_id); self.hl.removeWidget(r); r.hide(); r.setParent(None); r.deleteLater()
+    def own_windows(self):
+        """the overlay and the pages opened from it: never counted as the manager's main window"""
+        ids = [int(self.winId())]
+        for d in self.__dict__.get("_pages", {}).values():
+            try:
+                if d.isVisible(): ids.append(int(d.winId()))
+            except RuntimeError: pass
+        return ids
+    def hide_pages(self):
+        """the mods' own config windows opened from the overlay are always-on-top too: they step aside together with it"""
+        for d in self.__dict__.get("_pages", {}).values():
+            try:
+                if d.isVisible(): d.hide(); self.__dict__.setdefault("_tucked", []).append(d)
+            except RuntimeError: pass
+    def show_pages(self):
+        for d in self.__dict__.pop("_tucked", []):
+            try: d.setAttribute(Qt.WA_ShowWithoutActivating); d.show()
+            except RuntimeError: pass
     def close_overlay(self):
         if self.isVisible(): self.remember_view()
         was = self.isVisible(); self.hide()
@@ -218,18 +243,23 @@ class OverlayWindow(QWidget):
         if not o.get("enabled"):
             if self.isVisible(): self.hide()
             return
-        fg = foreground_pid(); mine = os.getpid(); inside = fg == mine or fg in getattr(self, "_pids", ()) or foreground_is_shell()
+        fg = foreground_pid(); mine = os.getpid()
+        on_manager = foreground_owned_by(int(self.app.winId()), self.own_windows())    # the Mod Manager's window is in front: do not cover it
+        inside = not on_manager and (fg == mine or fg in getattr(self, "_pids", ()) or foreground_is_shell())
         vk = int(o["vk"]); down = key_down(vk) if vk else False
         if down and not self._prev_down and inside and not self._capturing(): self.toggle()
         self._prev_down = down
         self._slow += 1
         if self._slow % 4: return
+        if on_manager: self.hide_pages()
+        elif inside: self.show_pages()
         if not self.isVisible() and not self._hidden_by_focus:
             if self._slow % 20 == 0: self.find_game()                                                # keep the pid set fresh for the hotkey check
             return
         gr = self.find_game()
         if self.isVisible():
-            if self._game_hwnd and not inside: self.hide(); self._hidden_by_focus = True; return    # alt-tabbed away: do not cover other programs
+            if on_manager or (self._game_hwnd and not inside):      # alt-tabbed away or to the manager: do not cover it
+                self._hidden_by_focus = True; self.hide(); self.hide_pages(); return
             if gr is not None and gr.topLeft() != self._origin:
                 d = gr.topLeft() - self._origin; self._origin = gr.topLeft(); self.move(self.pos() + d)    # the game window moved: move along
             if int(time.time() * 2) % 2 == 0: self.refresh_rows()
