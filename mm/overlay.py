@@ -39,6 +39,14 @@ def game_windows(pids):
     u32.EnumWindows(WNDENUM(cb), 0)
     out.sort(key=lambda t: -(t[1].width() * t[1].height())); return out
 
+def to_qt(r):
+    """a rectangle in physical screen pixels (what Windows reports for the game) -> Qt's coordinates, which shrink by the display scaling (125 %, 150 % ...)"""
+    for s in QGuiApplication.screens():
+        g = s.geometry(); f = s.devicePixelRatio()
+        if QRect(g.topLeft(), QSize(round(g.width() * f), round(g.height() * f))).contains(r.center()):
+            return QRect(g.x() + round((r.x() - g.x()) / f), g.y() + round((r.y() - g.y()) / f), round(r.width() / f), round(r.height() / f))
+    return r
+
 def foreground_pid():
     if not IS_WIN: return 0
     pid = wt.DWORD(0); u32.GetWindowThreadProcessId(u32.GetForegroundWindow(), ctypes.byref(pid)); return pid.value
@@ -141,6 +149,7 @@ class OverlayWindow(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.app = app; self.setObjectName("ovroot"); self.setAttribute(Qt.WA_ShowWithoutActivating, False); self.setMouseTracking(True); self.setMinimumSize(300, 180)
         self.setWindowTitle("MHF Mod Manager overlay"); self._origin = QPoint(0, 0); self._prev_down = False; self._hidden_by_focus = False; self._game_hwnd = 0; self._rows = {}; self._sig = None; self._stamps = {}; self._scroll_at = None
+        self._user_moved = False; self._anchored = False      # only a drag by the user is remembered, and a position only while the game window is known
         root = QVBoxLayout(self); root.setContentsMargins(self.M, self.M, self.M, self.M); root.setSpacing(0)
         inner = QFrame(); inner.setObjectName("ovinner"); inner.setMouseTracking(True); root.addWidget(inner); il = QVBoxLayout(inner); il.setContentsMargins(0, 0, 0, 0); il.setSpacing(0)
         self.bar = QFrame(); self.bar.setObjectName("ovbar"); self.bar.setFixedHeight(32); bl = QHBoxLayout(self.bar); bl.setContentsMargins(10, 0, 4, 0)
@@ -162,7 +171,7 @@ class OverlayWindow(QWidget):
     def find_game(self):
         pids = winproc.find_pids(self.app.game_names()) if IS_WIN else []
         wins = game_windows(pids); self._pids = set(pids)
-        if wins: self._game_hwnd, rect = wins[0]; return rect
+        if wins: self._game_hwnd, rect = wins[0]; return to_qt(rect)
         self._game_hwnd = 0; return None
     def rect_from_cfg(self, origin):
         o = self.cfg(); return QRect(origin.x() + int(o["x"]), origin.y() + int(o["y"]), int(o["w"]), int(o["h"]))
@@ -170,7 +179,7 @@ class OverlayWindow(QWidget):
         scr = QGuiApplication.screenAt(r.center()) or QGuiApplication.primaryScreen(); a = scr.availableGeometry()
         w = min(r.width(), a.width()); h = min(r.height(), a.height()); x = max(a.left(), min(r.x(), a.right() - w + 1)); y = max(a.top(), min(r.y(), a.bottom() - h + 1)); return QRect(x, y, w, h)
     def open_overlay(self):
-        first = not self._rows; self.drop_stale(); self.refresh_rows(); gr = self.find_game(); self._origin = gr.topLeft() if gr else QPoint(0, 0)
+        first = not self._rows; self.drop_stale(); self.refresh_rows(); gr = self.find_game(); self._origin = gr.topLeft() if gr else QPoint(0, 0); self._anchored = gr is not None; self._user_moved = False
         self.setGeometry(self.clamp_to_screen(self.rect_from_cfg(self._origin))); self.show(); self.raise_(); self.activateWindow(); self._hidden_by_focus = False
         at = int(self.cfg().get("scroll", 0)) if first else self._scroll_at
         if at is not None: QTimer.singleShot(50, lambda: self.scroll.verticalScrollBar().setValue(at))     # after the panels got their size
@@ -228,7 +237,10 @@ class OverlayWindow(QWidget):
         if self.isVisible(): self.close_overlay()
         else: self.open_overlay()
     def save_geometry(self):
-        o = self.cfg(); g = self.geometry(); o["x"] = g.x() - self._origin.x(); o["y"] = g.y() - self._origin.y(); o["w"] = g.width(); o["h"] = g.height(); store.save_settings(self.app.settings)
+        if not self._user_moved: return      # placed by the program (opening, following the game, fitting the screen): keep what the user chose
+        o = self.cfg(); g = self.geometry(); o["w"] = g.width(); o["h"] = g.height()
+        if self._anchored: o["x"] = g.x() - self._origin.x(); o["y"] = g.y() - self._origin.y()
+        store.save_settings(self.app.settings)
     # ---- polling: hotkey, follow the game, hide when something else is in front
     def poll(self):
         o = self.cfg()
@@ -253,8 +265,10 @@ class OverlayWindow(QWidget):
         if self.isVisible():
             if not inside:      # any window other than the game, the taskbar or the overlay's own: do not cover it
                 self._hidden_by_focus = True; self.hide(); self.hide_pages(); return
-            if gr is not None and gr.topLeft() != self._origin:
-                d = gr.topLeft() - self._origin; self._origin = gr.topLeft(); self.move(self.pos() + d)    # the game window moved: move along
+            if gr is not None and (gr.topLeft() != self._origin or not self._anchored):
+                if self.save_t.isActive(): self.save_t.stop(); self.save_geometry()      # a drag that was not written yet
+                self._user_moved = False; self._origin = gr.topLeft(); self._anchored = True      # the game window moved (or just appeared): go to its place
+                self.setGeometry(self.clamp_to_screen(self.rect_from_cfg(self._origin)))
             if int(time.time() * 2) % 2 == 0: self.refresh_rows()
         elif self._hidden_by_focus and inside and (self._game_hwnd or fg == mine):
             self._hidden_by_focus = False; self.show()
@@ -303,7 +317,7 @@ class OverlayWindow(QWidget):
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton: return super().mousePressEvent(e)
         ed = self.edges(e.position().toPoint()); wh = self.windowHandle()
-        if ed and wh: wh.startSystemResize(ed); return
+        if ed and wh: self._user_moved = True; wh.startSystemResize(ed); return
         super().mousePressEvent(e)
     def moveEvent(self, e): self.save_t.start(400); super().moveEvent(e)
     def resizeEvent(self, e): self.save_t.start(400); super().resizeEvent(e)
@@ -333,5 +347,5 @@ def data_stamp(mod):
 def install_drag(widget, win):
     """dragging a header widget moves the whole overlay window"""
     def press(e):
-        if e.button() == Qt.LeftButton and win.windowHandle(): win.windowHandle().startSystemMove()
+        if e.button() == Qt.LeftButton and win.windowHandle(): win._user_moved = True; win.windowHandle().startSystemMove()
     widget.mousePressEvent = press

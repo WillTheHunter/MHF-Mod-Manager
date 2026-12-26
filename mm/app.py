@@ -355,7 +355,9 @@ class SettingsDialog(ThemedDialog):
         note = lab("Position and size are relative to the game window, so the panel stays in place when you move the game. The values here follow when you move or resize the panel by dragging. "
                    "The overlay is part of the Mod Manager (nothing is injected into the game for it), so the Mod Manager has to stay open. Under Wine/Proton run the manager in the same prefix as the game.", 13, "muted", parent=self); note.setWordWrap(True); v.addWidget(note); v.addStretch()
         self.o_on.toggled.connect(lambda *_: self.ov_apply())
-        for b in (self.o_x, self.o_y, self.o_w, self.o_h, self.o_op, self.o_sc): b.editingFinished.connect(self.ov_apply)
+        for b in (self.o_op, self.o_sc): b.editingFinished.connect(self.ov_apply)
+        for k, b in (("x", self.o_x), ("y", self.o_y), ("w", self.o_w), ("h", self.o_h)):      # written only when changed by hand, so an old value in a box never replaces a dragged position
+            b.setKeyboardTracking(False); b.valueChanged.connect(lambda v, k=k: (self.s["overlay"].__setitem__(k, v), self.ov_apply()))
         self.o_key.clicked.connect(self.ov_capture); rs.clicked.connect(self.ov_reset); tst.clicked.connect(self.ov_test)
         self.ov_timer = QTimer(self); self.ov_timer.timeout.connect(self.ov_sync); self.ov_timer.start(700)
         return w
@@ -366,13 +368,13 @@ class SettingsDialog(ThemedDialog):
             if not b.hasFocus() and b.value() != int(o[k]): b.blockSignals(True); b.setValue(int(o[k])); b.blockSignals(False)
     def ov_apply(self):
         o = self.s["overlay"]; o["enabled"] = self.o_on.isChecked()
-        for k, b in (("x", self.o_x), ("y", self.o_y), ("w", self.o_w), ("h", self.o_h), ("opacity", self.o_op), ("scale", self.o_sc)): o[k] = b.value()
+        for k, b in (("opacity", self.o_op), ("scale", self.o_sc)): o[k] = b.value()
         store.save_settings(self.s); self.app.overlay.apply_look()
-        if self.app.overlay.isVisible(): self.app.overlay.setGeometry(self.app.overlay.clamp_to_screen(self.app.overlay.rect_from_cfg(self.app.overlay._origin)))
+        if self.app.overlay.isVisible(): self.app.overlay._user_moved = False; self.app.overlay.setGeometry(self.app.overlay.clamp_to_screen(self.app.overlay.rect_from_cfg(self.app.overlay._origin)))
     def ov_reset(self):
         d = store.OVERLAY_DEFAULTS
-        for k, b in (("x", self.o_x), ("y", self.o_y), ("w", self.o_w), ("h", self.o_h)): b.setValue(d[k])
-        self.ov_apply()
+        for k in ("x", "y", "w", "h"): self.s["overlay"][k] = d[k]
+        self.ov_sync(); self.ov_apply()
     def ov_test(self):
         self.o_on.setChecked(True); self.ov_apply(); self.app.overlay.toggle()
     def ov_capture(self):
