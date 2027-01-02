@@ -261,7 +261,14 @@ def write_active(settings, game, mods):
         if isinstance(m, BrokenMod): continue
         if m.id in en and m.supports(ver):
             lines.append("mod|%s|%s|%s|%s|%d" % (m.id, m.dll(ver), m.dir.rstrip("\\/") + os.sep, m.cfg_path, settings["rev"].get(game["id"] + "/" + m.id, 0)))
-    tmp = os.path.join(RUN_DIR, "active.tmp"); open(tmp, "w", encoding="utf-8").write("\n".join(lines) + "\n"); os.replace(tmp, os.path.join(RUN_DIR, "active.txt"))
+    text = "\n".join(lines) + "\n"; path = os.path.join(RUN_DIR, "active.txt")
+    try:                                     # the manager calls this every second: touch the disk only when something changed, otherwise an open
+        with open(path, encoding="utf-8") as f:     # Explorer window on this folder keeps reshuffling and the core in the game re-reads the list non-stop
+            if f.read() == text: return
+    except (OSError, UnicodeError): pass
+    tmp = os.path.join(RUN_DIR, "active.tmp")
+    with open(tmp, "w", encoding="utf-8") as f: f.write(text)
+    os.replace(tmp, path)
 
 def _clean(x): return str(x).replace("|", "/").replace("\r", " ").replace("\n", " ")
 def _atomic(path, text):
